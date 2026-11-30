@@ -4,6 +4,7 @@ import { test } from "node:test";
 import { canonicalJson, deadlineFor, type Evidence, judgeDay, kstDate, type PactRules } from "../supabase/functions/_shared/rules.ts";
 import { sha256Hex, signPayload, verifyPayload } from "../supabase/functions/_shared/signing.ts";
 import { validateRules } from "../supabase/functions/_shared/templates.ts";
+import { renderWitnessEmail, validateWitnessBody } from "../supabase/functions/_shared/witness.ts";
 
 const steps: PactRules = { kind: "steps", target: 8000, penaltyKrw: 5000, restTokensPerWeek: 1, graceHourNextDay: 3 };
 const day = "2026-12-01";
@@ -96,4 +97,32 @@ test("템플릿 안전장치: 무리한 목표와 금액을 막는다", () => {
   assert.ok(validateRules("exercise", { ...steps, kind: "exercise_minutes", target: 300 }).length > 0);
   assert.ok(validateRules("steps", { ...steps, penaltyKrw: 100000 }).length > 0);
   assert.ok(validateRules("wake", { ...steps, kind: "wake_checkin", target: 3 * 60 }).length > 0);
+});
+
+test("페널티 0원은 증인 메일 전용으로 허용, 1~999원은 막는다", () => {
+  assert.deepEqual(validateRules("steps", { ...steps, penaltyKrw: 0 }), []);
+  assert.ok(validateRules("steps", { ...steps, penaltyKrw: 500 }).length > 0);
+});
+
+test("증인 메일: 사용자가 쓴 본문과 고정 문구가 그대로 들어간다", () => {
+  const mail = renderWitnessEmail({ ownerName: "김민수", pactTitle: "매일 영어 30분", day: "2026-12-01", body: "  팀장님, 오늘은 못 했습니다. 내일 꼭 하겠습니다.  ", optOutUrl: "https://x.test/w?token=abc" });
+  assert.equal(mail.subject, "[Beyond Habit] 김민수님이 약속을 지키지 못했어요");
+  assert.ok(mail.text.startsWith("김민수님이 2026년 12월 1일 '매일 영어 30분' 약속을 지키지 못했어요."));
+  assert.ok(mail.text.includes("\n팀장님, 오늘은 못 했습니다. 내일 꼭 하겠습니다.\n"));
+  assert.ok(mail.text.endsWith("그만 받으려면: https://x.test/w?token=abc"));
+});
+
+test("증인 메일 본문 검증: 길이와 링크", () => {
+  assert.deepEqual(validateWitnessBody("오늘은 약속을 못 지켰어요. 내일 다시 할게요."), []);
+  assert.ok(validateWitnessBody("짧음").length > 0);
+  assert.ok(validateWitnessBody("이 링크를 눌러 보세요 https://evil.test 제발요").length > 0);
+  assert.ok(validateWitnessBody("가".repeat(501)).length > 0);
+});
+
+test("증인 메일 검토: 욕설·선정적 표현은 띄어쓰기나 기호를 넣어도 막는다", () => {
+  assert.ok(validateWitnessBody("팀장님 오늘 씨 발 못했어요 죄송합니다").length > 0);
+  assert.ok(validateWitnessBody("오늘은 정말 ㅅ.ㅂ 하루였어요 죄송합니다").length > 0);
+  assert.ok(validateWitnessBody("오늘 약속 못 지켜서 F*U*C*K 미안합니다").length > 0);
+  assert.ok(validateWitnessBody("선정적인 야 동 얘기는 안 됩니다 정말로요").length > 0);
+  assert.deepEqual(validateWitnessBody("팀장님, 오늘 영어 공부를 못 했습니다. 내일은 꼭 하겠습니다."), []);
 });
