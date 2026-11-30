@@ -1,0 +1,71 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Beyond Habit 카드 등록</title>
+  <script src="https://js.tosspayments.com/v2/standard"></script>
+  <style>
+    body { margin: 0; font: 16px/1.6 system-ui, -apple-system, "Apple SD Gothic Neo", sans-serif; color: #1f1a24; background: #fff; }
+    main { max-width: 480px; margin: 0 auto; padding: 32px 20px; }
+    h1 { font-size: 24px; margin: 0 0 8px; }
+    p { color: #6b5b7b; margin: 0 0 20px; }
+    button { width: 100%; min-height: 48px; border: 0; border-radius: 12px; background: #3b2a48; color: #fff; font-size: 16px; font-weight: 600; }
+    #status { margin-top: 16px; color: #e4572e; }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>결제 카드 등록</h1>
+    <p>돈은 미리 빠져나가지 않아요. 약속을 지키지 못한 날에만, 정해 둔 금액이 이 카드로 결제돼요.</p>
+    <button id="register" type="button">카드 등록하기</button>
+    <div id="status" role="status"></div>
+  </main>
+  <script>
+    {
+      // 토스페이먼츠 개발자센터의 '클라이언트 키'(테스트: test_ck_...). 시크릿 키는 절대 여기에 넣지 않는다.
+      const CLIENT_KEY = "test_ck_REPLACE_ME";
+      // 앱으로 돌아갈 수 있는 주소만 허용(오픈 리다이렉트 방지)
+      const ALLOWED_REDIRECT = /^(beyondhabit:\/\/|exp:\/\/|exps:\/\/)/;
+
+      const params = new URLSearchParams(location.search);
+      const redirect = params.get("redirect") || "";
+      const status = document.getElementById("status");
+
+      function backToApp(query) {
+        if (!ALLOWED_REDIRECT.test(redirect)) {
+          status.textContent = "앱으로 돌아갈 주소가 올바르지 않아요. 앱에서 다시 시도해 주세요.";
+          return;
+        }
+        const sep = redirect.includes("?") ? "&" : "?";
+        location.replace(redirect + sep + new URLSearchParams(query).toString());
+      }
+
+      if (params.get("authKey")) {
+        // 토스 카드 등록 성공 → authKey를 앱으로 넘긴다(빌링키 발급은 서버에서)
+        backToApp({ authKey: params.get("authKey"), customerKey: params.get("customerKey") || "" });
+      } else if (params.get("code")) {
+        backToApp({ code: params.get("code"), message: params.get("message") || "카드 등록 실패" });
+      } else {
+        const customerKey = params.get("customerKey");
+        document.getElementById("register").addEventListener("click", async () => {
+          status.textContent = "";
+          if (!customerKey) { status.textContent = "앱에서 다시 열어 주세요."; return; }
+          const back = location.origin + location.pathname + "?redirect=" + encodeURIComponent(redirect);
+          try {
+            const payment = TossPayments(CLIENT_KEY).payment({ customerKey });
+            await payment.requestBillingAuth({
+              method: "CARD",
+              successUrl: back,
+              failUrl: back,
+              customerEmail: params.get("email") || undefined,
+            });
+          } catch (e) {
+            status.textContent = (e && e.message) || "카드 등록을 시작하지 못했어요.";
+          }
+        });
+      }
+    }
+  </script>
+</body>
+</html>

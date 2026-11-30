@@ -1,0 +1,11 @@
+{
+  "name": "beyondhabit",
+  "private": true,
+  "description": "Beyond Habit — 스스로 건 약속을 매일 자동 판정하고, 못 지킨 날에만 안티 기부로 페널티를 결제하는 자기관리 서비스",
+  "scripts": {
+    "test": "node --test tests/rules.test.ts",
+    "mobile": "npm --prefix apps/mobile start",
+    "typecheck:mobile": "npm --prefix apps/mobile run typecheck"
+  },
+  "engines": { "node": ">=22.18" }
+}
