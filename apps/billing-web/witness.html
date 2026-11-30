@@ -1,0 +1,83 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Beyond Habit 증인</title>
+  <style>
+    body { margin: 0; font: 16px/1.6 system-ui, -apple-system, "Apple SD Gothic Neo", sans-serif; color: #1f1a24; background: #fff; }
+    main { max-width: 480px; margin: 0 auto; padding: 32px 20px; }
+    h1 { font-size: 24px; margin: 0 0 8px; }
+    p { color: #6b5b7b; margin: 0 0 16px; }
+    button { width: 100%; min-height: 48px; border: 0; border-radius: 12px; font-size: 16px; font-weight: 600; margin-top: 10px; }
+    .primary { background: #3b2a48; color: #fff; }
+    .ghost { background: #fff; color: #3b2a48; border: 1px solid #3b2a48; }
+    #status { margin-top: 16px; color: #1f1a24; }
+    [hidden] { display: none; }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>약속의 증인</h1>
+    <p id="intro">확인하는 중이에요…</p>
+    <div id="invite" hidden>
+      <p>수락하면 상대방이 스스로 건 약속을 지키지 못한 날에만 짧은 알림 메일을 받아요. 하루 최대 한 통이고, 언제든 그만둘 수 있어요.</p>
+      <button class="primary" type="button" data-action="accept">증인 수락하기</button>
+      <button class="ghost" type="button" data-action="decline">거절하기</button>
+    </div>
+    <div id="active" hidden>
+      <p>지금 증인으로 알림을 받고 있어요.</p>
+      <button class="ghost" type="button" data-action="revoke">알림 그만 받기</button>
+    </div>
+    <div id="status" role="status"></div>
+  </main>
+  <script>
+    {
+      // Supabase 프로젝트 주소와 공개(anon) 키. 서비스 키는 절대 넣지 않는다.
+      const SUPABASE_URL = "https://REPLACE_ME.supabase.co";
+      const SUPABASE_ANON_KEY = "REPLACE_ME";
+
+      const token = new URLSearchParams(location.search).get("token") || "";
+      const intro = document.getElementById("intro");
+      const status = document.getElementById("status");
+      const invite = document.getElementById("invite");
+      const active = document.getElementById("active");
+
+      const MESSAGES = {
+        accepted: "증인이 되어 주셔서 고마워요. 약속을 지키지 못한 날에만 메일이 가요.",
+        declined: "거절했어요. 앞으로 메일을 보내지 않아요.",
+        revoked: "알림을 그만 받기로 했어요. 앞으로 메일을 보내지 않아요.",
+      };
+
+      async function call(action) {
+        const res = await fetch(SUPABASE_URL + "/functions/v1/witness-respond", {
+          method: "POST",
+          headers: { "Content-Type": "application/json", apikey: SUPABASE_ANON_KEY, Authorization: "Bearer " + SUPABASE_ANON_KEY },
+          body: JSON.stringify({ token, action }),
+        });
+        return res.json();
+      }
+
+      function render(r) {
+        invite.hidden = true;
+        active.hidden = true;
+        if (!r.ok) { intro.textContent = r.message || "링크가 올바르지 않아요."; return; }
+        intro.textContent = r.name + "님, 안녕하세요.";
+        if (r.status === "invited") invite.hidden = false;
+        else if (r.status === "accepted") active.hidden = false;
+        status.textContent = MESSAGES[r.status] || "";
+      }
+
+      document.querySelectorAll("button[data-action]").forEach((b) =>
+        b.addEventListener("click", async () => {
+          status.textContent = "처리하는 중이에요…";
+          try { render(await call(b.dataset.action)); } catch { status.textContent = "잠시 후 다시 시도해 주세요."; }
+        }),
+      );
+
+      if (!/^[0-9a-f]{64}$/.test(token)) intro.textContent = "링크가 올바르지 않아요.";
+      else call("status").then((r) => { render(r); if (r.ok && r.status === "invited") status.textContent = ""; }).catch(() => { intro.textContent = "잠시 후 다시 시도해 주세요."; });
+    }
+  </script>
+</body>
+</html>

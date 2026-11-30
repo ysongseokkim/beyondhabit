@@ -92,6 +92,7 @@ export default function Home() {
         </Pressable>
       ))}
 
+      <Button title="증인 메일 관리 (구독)" kind="ghost" onPress={() => router.push("/witnesses")} />
       <Button title="로그아웃" kind="ghost" onPress={() => supabase.auth.signOut()} />
     </ScrollView>
   );

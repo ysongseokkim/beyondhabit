@@ -1,14 +1,17 @@
 import { kstDate, type PactRules } from "@shared/rules.ts";
 import { TEMPLATES, validateRules } from "@shared/templates.ts";
+import { renderWitnessEmail, validateWitnessBody } from "@shared/witness.ts";
 import { router } from "expo-router";
 import { useEffect, useMemo, useState } from "react";
 import { Pressable, ScrollView, Text, TextInput, View } from "react-native";
 import { minutesToClock } from "../../lib/format";
 import { useSession } from "../../lib/session";
+import { isSubscribed } from "../../lib/subscription";
 import { supabase } from "../../lib/supabase";
 import { Button, Card, styles } from "../../lib/ui";
 
 type Charity = { id: number; name: string; category: string };
+type Witness = { id: string; name: string };
 
 function Chips<T extends string | number>({ items, value, onChange, label }: { items: T[]; value: T; onChange: (v: T) => void; label: (v: T) => string }) {
   return (
@@ -40,12 +43,35 @@ export default function NewPact() {
   const [startTomorrow, setStartTomorrow] = useState(true);
   const [charities, setCharities] = useState<Charity[]>([]);
   const [charityId, setCharityId] = useState<number | null>(null);
+  const [subscribed, setSubscribed] = useState(false);
+  const [witnesses, setWitnesses] = useState<Witness[]>([]);
+  const [witnessId, setWitnessId] = useState<string>("none");
+  const [ownerName, setOwnerName] = useState("");
+  const [witnessBody, setWitnessBody] = useState("");
+  const [confirmed, setConfirmed] = useState(false);
   const [errors, setErrors] = useState<string[]>([]);
   const [busy, setBusy] = useState(false);
 
   useEffect(() => {
     supabase.from("charities").select("id, name, category").order("id").then(({ data }) => setCharities((data ?? []) as Charity[]));
+    isSubscribed().then(setSubscribed);
+    supabase.from("witnesses").select("id, name").eq("status", "accepted").then(({ data }) => setWitnesses((data ?? []) as Witness[]));
   }, []);
+
+  // 내용이 바뀌면 다시 확인받는다
+  useEffect(() => setConfirmed(false), [witnessId, ownerName, witnessBody, title]);
+
+  const useWitness = witnessId !== "none";
+  const witness = witnesses.find((w) => w.id === witnessId);
+  const preview = useWitness
+    ? renderWitnessEmail({
+        ownerName: ownerName.trim() || "(내 이름)",
+        pactTitle: title.trim() || "(약속 이름)",
+        day: kstDate(new Date()),
+        body: witnessBody.trim() || "(증인에게 보낼 말)",
+        optOutUrl: "(증인 전용 수신 거부 링크)",
+      })
+    : null;
 
   useEffect(() => {
     setTitle(template.title);
@@ -66,7 +92,13 @@ export default function NewPact() {
     const errs = validateRules(templateId, rules);
     if (!Number.isFinite(target)) errs.unshift(template.kind === "wake_checkin" ? "기상 시각은 6:30처럼 입력해 주세요" : "기준치를 숫자로 입력해 주세요");
     if (!title.trim()) errs.push("약속 이름을 입력해 주세요");
-    if (!charityId) errs.push("안티 기부처를 골라 주세요");
+    if (penalty > 0 && !charityId) errs.push("안티 기부처를 골라 주세요");
+    if (penalty === 0 && !useWitness) errs.push("돈 페널티를 고르거나 증인 메일을 설정해 주세요");
+    if (useWitness) {
+      if (!ownerName.trim()) errs.push("증인에게 보일 내 이름을 적어 주세요");
+      errs.push(...validateWitnessBody(witnessBody));
+      if (!confirmed) errs.push("증인에게 보낼 메일 내용을 확인하고 동의해 주세요");
+    }
     setErrors(errs);
     if (errs.length) return;
 
@@ -75,7 +107,16 @@ export default function NewPact() {
     setBusy(true);
     const { data, error } = await supabase
       .from("pacts")
-      .insert({ user_id: session.user.id, template_id: templateId, title: title.trim(), rules, charity_id: charityId, starts_on: startsOn, ends_on: addDays(startsOn, days - 1) })
+      .insert({
+        user_id: session.user.id,
+        template_id: templateId,
+        title: title.trim(),
+        rules,
+        charity_id: penalty > 0 ? charityId : null,
+        starts_on: startsOn,
+        ends_on: addDays(startsOn, days - 1),
+        ...(useWitness ? { witness_id: witnessId, witness_owner_name: ownerName.trim(), witness_body: witnessBody.trim() } : {}),
+      })
       .select("id")
       .single();
     setBusy(false);
@@ -96,7 +137,8 @@ export default function NewPact() {
       <TextInput style={styles.input} value={targetText} onChangeText={setTargetText} keyboardType={template.kind === "wake_checkin" ? "numbers-and-punctuation" : "number-pad"} />
 
       <Text style={styles.h2}>실패 1회당 페널티</Text>
-      <Chips items={[3000, 5000, 10000, 20000]} value={penalty} onChange={setPenalty} label={(v) => `${v.toLocaleString()}원`} />
+      <Chips items={useWitness ? [0, 3000, 5000, 10000, 20000] : [3000, 5000, 10000, 20000]} value={penalty} onChange={setPenalty} label={(v) => (v === 0 ? "돈 없이 메일만" : `${v.toLocaleString()}원`)} />
+      <Text style={styles.muted}>결제된 페널티는 회사가 갖지 않고 고른 기부처로 전달돼요.</Text>
 
       <Text style={styles.h2}>주당 휴식권</Text>
       <Chips items={[0, 1, 2]} value={rest} onChange={setRest} label={(v) => `${v}개`} />
@@ -105,9 +147,40 @@ export default function NewPact() {
       <Chips items={[7, 14, 30]} value={days} onChange={setDays} label={(v) => `${v}일`} />
       <Chips items={["tomorrow", "today"]} value={startTomorrow ? "tomorrow" : "today"} onChange={(v) => setStartTomorrow(v === "tomorrow")} label={(v) => (v === "tomorrow" ? "내일부터" : "오늘부터")} />
 
-      <Text style={styles.h2}>실패하면 돈이 갈 곳 (안티 기부처)</Text>
-      {charities.length === 0 && <Text style={styles.muted}>등록된 기부처가 없어요. 운영자가 charities 테이블에 먼저 등록해야 해요.</Text>}
-      <Chips items={charities.map((c) => c.id)} value={charityId ?? -1} onChange={setCharityId} label={(id) => charities.find((c) => c.id === id)!.name} />
+      {penalty > 0 && (
+        <>
+          <Text style={styles.h2}>실패하면 돈이 갈 곳 (안티 기부처)</Text>
+          {charities.length === 0 && <Text style={styles.muted}>등록된 기부처가 없어요. 운영자가 charities 테이블에 먼저 등록해야 해요.</Text>}
+          <Chips items={charities.map((c) => c.id)} value={charityId ?? -1} onChange={setCharityId} label={(id) => charities.find((c) => c.id === id)!.name} />
+        </>
+      )}
+
+      <Text style={styles.h2}>증인 메일 (구독)</Text>
+      {!subscribed && <Text style={styles.muted}>구독하면 실패한 날 부담스러운 상대에게 미리 써 둔 메일이 자동으로 가요.</Text>}
+      {subscribed && witnesses.length === 0 && <Text style={styles.muted}>수락한 증인이 없어요. 홈의 '증인 메일 관리'에서 먼저 초대하세요.</Text>}
+      {subscribed && witnesses.length > 0 && (
+        <>
+          <Chips items={["none", ...witnesses.map((w) => w.id)]} value={witnessId} onChange={(v) => { setWitnessId(v); if (v === "none" && penalty === 0) setPenalty(5000); }} label={(v) => (v === "none" ? "사용 안 함" : witnesses.find((w) => w.id === v)!.name)} />
+          {useWitness && (
+            <>
+              <TextInput style={styles.input} placeholder="증인에게 보일 내 이름" value={ownerName} onChangeText={setOwnerName} maxLength={30} />
+              <TextInput style={[styles.input, { minHeight: 90 }]} multiline maxLength={500} placeholder={`${witness?.name ?? "증인"}에게 보낼 말 (10~500자, 링크 불가)`} value={witnessBody} onChangeText={setWitnessBody} />
+              {preview && (
+                <Card style={{ backgroundColor: "#FFFFFF", borderWidth: 1, borderColor: "#E4DEEA" }}>
+                  <Text style={styles.muted}>실제로 보낼 메일 (날짜만 실패한 날로 바뀌어요)</Text>
+                  <Text style={styles.body}>받는 사람: {witness?.name}</Text>
+                  <Text style={[styles.body, { fontWeight: "700" }]}>{preview.subject}</Text>
+                  <Text style={styles.body}>{preview.text}</Text>
+                </Card>
+              )}
+              <Pressable accessibilityRole="checkbox" accessibilityState={{ checked: confirmed }} onPress={() => setConfirmed(!confirmed)} style={[styles.row, { paddingVertical: 8 }]}>
+                <View style={{ width: 24, height: 24, borderRadius: 6, borderWidth: 2, borderColor: "#3B2A48", backgroundColor: confirmed ? "#3B2A48" : "#FFFFFF" }} />
+                <Text style={[styles.body, { flex: 1 }]}>위 내용 그대로, 약속을 못 지킨 날 자동으로 보내는 데 동의해요. 시작한 뒤에는 바꾸거나 막을 수 없어요.</Text>
+              </Pressable>
+            </>
+          )}
+        </>
+      )}
 
       <Card>
         <Text style={styles.body}>시작하면 규칙은 바꿀 수 없어요.</Text>
