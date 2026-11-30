@@ -38,3 +38,9 @@ export async function verifyPayload(payload: SignedJudgmentPayload, signature: s
 export async function sha256Hex(text: string): Promise<string> {
   return toHex(await crypto.subtle.digest("SHA-256", enc.encode(text)));
 }
+
+/** 증인 링크 토큰: HMAC(키, 증인 id). 원문은 저장하지 않고 해시만 저장한다. */
+export async function witnessToken(witnessId: string, secret: string): Promise<string> {
+  const key = await hmacKey(secret);
+  return toHex(await crypto.subtle.sign("HMAC", key, enc.encode(`witness:${witnessId}`)));
+}

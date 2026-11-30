@@ -22,7 +22,7 @@ export const TEMPLATES: HurdleTemplate[] = [
   { id: "commit", title: "코딩", kind: "github_commit", unit: "커밋", defaultTarget: 1, limits: { min: 1, max: 20 }, verification: "GitHub 자동 연동" },
 ];
 
-export const PENALTY_LIMITS = { min: 1000, max: 30000 }; // 실패 1회당(원)
+export const PENALTY_LIMITS = { min: 1000, max: 30000 }; // 실패 1회당(원). 0원은 '증인 메일만' 페널티
 
 export function validateRules(templateId: string, rules: PactRules): string[] {
   const t = TEMPLATES.find((x) => x.id === templateId);
@@ -32,7 +32,7 @@ export function validateRules(templateId: string, rules: PactRules): string[] {
   if (rules.target < t.limits.min || rules.target > t.limits.max) {
     errors.push(t.safetyNote ?? `기준치는 ${t.limits.min}~${t.limits.max}${t.unit} 사이여야 해요`);
   }
-  if (rules.penaltyKrw < PENALTY_LIMITS.min || rules.penaltyKrw > PENALTY_LIMITS.max) {
+  if (rules.penaltyKrw !== 0 && (rules.penaltyKrw < PENALTY_LIMITS.min || rules.penaltyKrw > PENALTY_LIMITS.max)) {
     errors.push(`페널티는 1회 ${PENALTY_LIMITS.min.toLocaleString()}~${PENALTY_LIMITS.max.toLocaleString()}원이어야 해요`);
   }
   if (rules.restTokensPerWeek < 0 || rules.restTokensPerWeek > 2) errors.push("휴식권은 주 0~2개예요");
