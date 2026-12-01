@@ -25,6 +25,7 @@ supabase/
     invite-witness/    증인 초대 메일(구독 전용)
     witness-respond/   증인 수락·거절·그만두기(증인 링크 토큰으로만)
     notify-witnesses/  서명된 실패 판정에 증인 메일 발송
+    submit-proof/      사진 인증 기록(인증 코드·중복 사진 확인 후)
   seed.sql         로컬용 예시 안티 기부처
 tests/             판정 규칙 테스트(node --test)
 ```
@@ -32,7 +33,7 @@ tests/             판정 규칙 테스트(node --test)
 ## 하루가 돌아가는 방식
 
 1. 사용자가 과제(약속)를 만들면 규칙이 고정되고 규칙 지문(`rules_hash`)이 남습니다.
-2. 사용자는 앱 안에서 사진을 찍어 인증합니다. 수신 시각은 서버가 정합니다.
+2. 사용자는 앱 안에서 사진을 찍어 인증합니다. 수신 시각은 서버가 정합니다([사진 인증 위조 방지](#사진-인증-위조-방지) 참고).
 3. 매일 03:10·06:10 KST에 `judge-daily`가 인증 마감이 지난 날을 판정합니다.
    - 기준 달성 → 성공 / 휴식권 → 휴식 / 서버 장애와 겹친 실패 → 자동 면제 / 그 외 → 실패
 4. 판정은 `judgments`에 **추가만** 되고, 앞 기록의 해시를 이어 붙여 체인을 만듭니다. 판정 함수만 가진 키로 서명합니다.
@@ -46,6 +47,14 @@ tests/             판정 규칙 테스트(node --test)
 3. 확정한 본문·증인은 시작 후 바꿀 수 없습니다. 발송은 서명된 실패 판정에만, 증인 1명당 하루 한 통까지 09:00 KST에 자동으로 나갑니다.
 4. 욕설·비하·선정적 표현과 링크는 앱과 DB 양쪽에서 막습니다(`_shared/moderation.ts`, `blocked_terms`). 단어 목록은 1차 필터라 문맥상 모욕은 다음 단계에서 AI 검토로 보완합니다.
 5. 페널티는 돈, 증인 메일, 또는 둘 다 고를 수 있습니다. 돈 없이 메일만 고르면 결제는 일어나지 않습니다.
+
+## 사진 인증 위조 방지
+
+1. **인증 코드**: "사진으로 인증하기"를 누르면 서버가 숫자 4자리를 발급합니다. 종이에 적어 사진에 함께 담습니다. 코드는 10분 동안 한 번만 쓸 수 있어서 미리 찍어 둔 사진을 쓸 수 없습니다(하루 30번까지 발급).
+2. **중복 사진 검사**: 서버(`submit-proof`)가 사진의 차이 해시(dHash, `_shared/imagehash.ts`)를 계산해 내 예전 인증 사진과 비교합니다. 다시 저장·압축하거나 살짝 잘라도 잡히고, 다른 사람 사진과 완전히 같아도 막습니다.
+3. **바로 알려 주기**: 문제가 있으면 기록 전에 바로 알려 주어 마감 전에 다시 찍을 수 있습니다. 애매한 사진 때문에 실패 판정이 나지 않게 하려는 것입니다.
+4. 앱은 `proofs`에 직접 쓸 수 없고, 코드·해시가 없는 사진 인증은 DB가 거절합니다. 발급된 코드는 서버 키로도 고칠 수 없습니다.
+5. 다음 단계: 사진 속 코드를 AI로 읽어 확인, 화면을 다시 찍은 사진 판별, 기기 무결성 확인(Play Integrity·App Attest).
 
 ## 조작 방지 장치
 
@@ -78,6 +87,7 @@ npx supabase secrets set --env-file supabase/functions/.env
 npx supabase functions deploy judge-daily --no-verify-jwt
 npx supabase functions deploy charge-penalties --no-verify-jwt
 npx supabase functions deploy issue-billing-key
+npx supabase functions deploy submit-proof
 ```
 
 `judge-daily`, `charge-penalties`는 로그인 토큰 대신 `x-cron-secret` 헤더로 보호합니다. 예약 작업은 `20261129000003_schedule.sql` 위쪽 주석대로 pg_cron·pg_net을 켜고 Vault에 `project_url`, `cron_secret`을 넣어야 동작합니다.
@@ -102,7 +112,7 @@ npx expo start
 ### 4) 테스트
 
 ```bash
-npm test                     # 판정 규칙 15개 테스트
+npm test                     # 판정 규칙·증인 메일·사진 해시 테스트
 npm run typecheck:mobile     # 앱 타입 검사
 ```
 

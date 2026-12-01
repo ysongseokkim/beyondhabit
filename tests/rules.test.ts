@@ -126,3 +126,32 @@ test("증인 메일 검토: 욕설·선정적 표현은 띄어쓰기나 기호�
   assert.ok(validateWitnessBody("선정적인 야 동 얘기는 안 됩니다 정말로요").length > 0);
   assert.deepEqual(validateWitnessBody("팀장님, 오늘 영어 공부를 못 했습니다. 내일은 꼭 하겠습니다."), []);
 });
+
+// ─── 사진 중복 검사(dHash) ───
+import { dHash, DUPLICATE_MAX_DISTANCE, hammingDistance } from "../supabase/functions/_shared/imagehash.ts";
+
+/** 테스트용 사진: (x, y) → 밝기 함수로 RGBA를 만든다 */
+function picture(w: number, h: number, lum: (x: number, y: number) => number): Uint8ClampedArray {
+  const px = new Uint8ClampedArray(w * h * 4);
+  for (let y = 0; y < h; y++)
+    for (let x = 0; x < w; x++) {
+      const v = lum(x / w, y / h);
+      px.set([v, v, v, 255], (y * w + x) * 4);
+    }
+  return px;
+}
+const scene = (x: number, y: number) => 128 + 100 * Math.sin(x * 9 + y * 4) * Math.cos(y * 7 - x * 2);
+const otherScene = (x: number, y: number) => 128 + 100 * Math.cos(x * 3 - y * 11) * Math.sin(x * 13);
+
+test("중복 사진: 같은 사진은 크기·밝기를 바꿔도 거의 같은 해시", () => {
+  const a = dHash(picture(400, 300, scene), 400, 300);
+  assert.equal(a.length, 64);
+  assert.equal(dHash(picture(400, 300, scene), 400, 300), a);
+  assert.ok(hammingDistance(a, dHash(picture(1600, 1200, scene), 1600, 1200)) <= DUPLICATE_MAX_DISTANCE);
+  assert.ok(hammingDistance(a, dHash(picture(400, 300, (x, y) => scene(x, y) * 0.8 + 20), 400, 300)) <= DUPLICATE_MAX_DISTANCE);
+});
+
+test("중복 사진: 다른 장면은 해시가 크게 다르다", () => {
+  const a = dHash(picture(400, 300, scene), 400, 300);
+  assert.ok(hammingDistance(a, dHash(picture(400, 300, otherScene), 400, 300)) > DUPLICATE_MAX_DISTANCE * 3);
+});

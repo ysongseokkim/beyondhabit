@@ -1,5 +1,6 @@
 import { kstDate, type PactRules } from "@shared/rules.ts";
 import { TEMPLATES } from "@shared/templates.ts";
+import { ImageManipulator, SaveFormat } from "expo-image-manipulator";
 import * as ImagePicker from "expo-image-picker";
 import { useFocusEffect, useLocalSearchParams } from "expo-router";
 import { useCallback, useState } from "react";
@@ -13,6 +14,14 @@ type Pact = { id: string; title: string; template_id: string; rules: PactRules; 
 type Judgment = { id: number; day: string; result: string; final_result: string; reason: string; measured: number | null; penalty_krw: number; row_hash: string; correction_reason: string | null };
 type Proof = { id: number; value: number; captured_at: string; source: string };
 
+/** 서버 함수가 4xx로 돌려준 안내 문구를 꺼낸다 */
+async function readFunctionError(error: unknown): Promise<string | null> {
+  const ctx = (error as { context?: Response } | null)?.context;
+  if (!ctx || typeof ctx.json !== "function") return null;
+  const body = await ctx.json().catch(() => null);
+  return body?.message ?? null;
+}
+
 export default function PactDetail() {
   const { id } = useLocalSearchParams<{ id: string }>();
   const { session } = useSession();
@@ -25,6 +34,7 @@ export default function PactDetail() {
   const [message, setMessage] = useState<string | null>(null);
   const [appealFor, setAppealFor] = useState<number | null>(null);
   const [appealText, setAppealText] = useState("");
+  const [challenge, setChallenge] = useState<{ id: string; code: string; expiresAt: string } | null>(null);
 
   const today = kstDate(new Date());
 
@@ -50,44 +60,61 @@ export default function PactDetail() {
   const inPeriod = today >= pact.starts_on && today <= pact.ends_on && pact.status === "active";
   const needsValue = kind === "steps" || kind === "exercise_minutes" || kind === "study_minutes";
 
-  async function submitProof() {
-    if (!session || !pact) return;
+  // 1단계: 인증 코드 받기(10분 동안 한 번만 쓸 수 있음)
+  async function startProof() {
+    if (!pact) return;
     setMessage(null);
-    let value = 1;
-    if (kind === "wake_checkin") value = nowKstMinutes();
     if (needsValue) {
-      value = Number(valueText.replace(/,/g, ""));
-      if (!Number.isFinite(value) || value <= 0) return setMessage(`${template?.unit ?? "값"}을 숫자로 입력해 주세요`);
+      const v = Number(valueText.replace(/,/g, ""));
+      if (!Number.isFinite(v) || v <= 0) return setMessage(`${template?.unit ?? "값"}을 숫자로 입력해 주세요`);
     }
+    const { data, error } = await supabase.rpc("issue_proof_challenge", { p_pact: pact.id });
+    const row = Array.isArray(data) ? data[0] : null;
+    if (error || !row) return setMessage(error?.message ?? "인증 코드를 받지 못했어요");
+    setChallenge({ id: row.challenge_id, code: row.code, expiresAt: row.expires_at });
+  }
 
+  // 2단계: 코드를 적은 종이와 함께 찍기 → 서버가 코드·중복 사진을 확인하고 기록
+  async function shootProof() {
+    if (!session || !pact || !challenge) return;
+    setMessage(null);
+    if (Date.now() > Date.parse(challenge.expiresAt)) {
+      setChallenge(null);
+      return setMessage("인증 코드 시간이 지났어요. 새 코드를 받아 주세요");
+    }
     const perm = await ImagePicker.requestCameraPermissionsAsync();
     if (!perm.granted) return setMessage("카메라 권한이 있어야 인증할 수 있어요");
-    const shot = await ImagePicker.launchCameraAsync({ mediaTypes: ["images"], quality: 0.6, exif: false });
+    const shot = await ImagePicker.launchCameraAsync({ mediaTypes: ["images"], quality: 0.8, exif: false });
     if (shot.canceled || !shot.assets?.length) return;
 
     setBusy(true);
-    const capturedAt = new Date().toISOString();
-    const path = `${session.user.id}/${pact.id}/${Date.now()}.jpg`;
-    const bytes = await (await fetch(shot.assets[0].uri)).arrayBuffer();
-    const up = await supabase.storage.from("proofs").upload(path, bytes, { contentType: "image/jpeg", upsert: false });
-    if (up.error) {
+    try {
+      // 서버 검사가 빠르도록 긴 변을 1600px 이하로 줄인다
+      const asset = shot.assets[0];
+      const longSide = Math.max(asset.width, asset.height);
+      const ctx = ImageManipulator.manipulate(asset.uri);
+      if (longSide > 1600) ctx.resize(asset.width >= asset.height ? { width: 1600 } : { height: 1600 });
+      const saved = await (await ctx.renderAsync()).saveAsync({ format: SaveFormat.JPEG, compress: 0.8 });
+
+      const path = `${session.user.id}/${pact.id}/${challenge.id}-${Date.now()}.jpg`;
+      const bytes = await (await fetch(saved.uri)).arrayBuffer();
+      const up = await supabase.storage.from("proofs").upload(path, bytes, { contentType: "image/jpeg", upsert: false });
+      if (up.error) return setMessage(`사진 업로드 실패: ${up.error.message}`);
+
+      const value = needsValue ? Number(valueText.replace(/,/g, "")) : undefined;
+      const { data, error } = await supabase.functions.invoke("submit-proof", { body: { challengeId: challenge.id, path, value } });
+      if (error || !data?.ok) {
+        const msg = data?.message ?? (await readFunctionError(error)) ?? "인증을 기록하지 못했어요";
+        if (/시간이 지났|이미 사용한/.test(msg)) setChallenge(null);
+        return setMessage(msg);
+      }
+      setChallenge(null);
+      setValueText("");
+      setMessage("인증을 기록했어요. 판정은 내일 새벽에 자동으로 이루어져요.");
+      load();
+    } finally {
       setBusy(false);
-      return setMessage(`사진 업로드 실패: ${up.error.message}`);
     }
-    const { error } = await supabase.from("proofs").insert({
-      pact_id: pact.id,
-      user_id: session.user.id,
-      kind,
-      value,
-      captured_at: capturedAt,
-      source: "camera",
-      storage_path: path,
-    });
-    setBusy(false);
-    if (error) return setMessage(error.message);
-    setValueText("");
-    setMessage("인증을 기록했어요. 판정은 내일 새벽에 자동으로 이루어져요.");
-    load();
   }
 
   async function requestRest() {
@@ -137,7 +164,18 @@ export default function PactDetail() {
           {needsValue && (
             <TextInput style={styles.input} placeholder={`오늘 ${template?.unit ?? ""}`} keyboardType="number-pad" value={valueText} onChangeText={setValueText} />
           )}
-          <Button title={busy ? "올리는 중…" : "사진으로 인증하기"} onPress={submitProof} disabled={busy} />
+          {!challenge && <Button title="사진으로 인증하기" onPress={startProof} disabled={busy} />}
+          {challenge && (
+            <View style={{ gap: 8 }}>
+              <Text style={styles.muted}>아래 숫자를 종이에 적어 인증 사진에 함께 담아 주세요</Text>
+              <Text style={{ fontSize: 44, fontWeight: "800", letterSpacing: 8, textAlign: "center", color: colors.ink }}>{challenge.code}</Text>
+              <Text style={styles.muted}>
+                {new Date(challenge.expiresAt).toLocaleTimeString("ko-KR", { timeZone: "Asia/Seoul", hour: "2-digit", minute: "2-digit" })}까지 쓸 수 있어요. 예전에 찍은 사진과 같으면 기록되지 않아요.
+              </Text>
+              <Button title={busy ? "확인하는 중…" : "촬영하기"} onPress={shootProof} disabled={busy} />
+              <Button title="취소" kind="ghost" onPress={() => setChallenge(null)} disabled={busy} />
+            </View>
+          )}
           {pact.rules.restTokensPerWeek > 0 && !restToday && <Button title="오늘 휴식권 쓰기" kind="ghost" onPress={requestRest} />}
           {restToday && <Text style={styles.muted}>오늘은 휴식권을 신청했어요.</Text>}
         </Card>
