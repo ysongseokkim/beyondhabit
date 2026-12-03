@@ -155,3 +155,55 @@ test("중복 사진: 다른 장면은 해시가 크게 다르다", () => {
   const a = dHash(picture(400, 300, scene), 400, 300);
   assert.ok(hammingDistance(a, dHash(picture(400, 300, otherScene), 400, 300)) > DUPLICATE_MAX_DISTANCE * 3);
 });
+
+// ─── 장소 체크인 ───
+import { checkPlace, distanceMeters, dwellMinutes } from "../supabase/functions/_shared/geo.ts";
+
+const gym = { lat: 37.5665, lng: 126.978, radius: 200 }; // 서울시청 부근
+const near = (meters: number) => ({ lat: gym.lat + meters / 111320, lng: gym.lng }); // 북쪽으로 meters만큼
+
+test("장소: 거리 계산이 실제와 맞는다(위도 0.001도 ≈ 111m)", () => {
+  const d = distanceMeters(gym, { lat: gym.lat + 0.001, lng: gym.lng });
+  assert.ok(d > 110 && d < 112, `distance ${d}`);
+});
+
+test("장소: 반경 안이면 통과, 밖이면 거리와 함께 다시 시도 안내", () => {
+  assert.equal(checkPlace(gym, { ...near(150), accuracy: 10 }).ok, true);
+  const far = checkPlace(gym, { ...near(600), accuracy: 10 });
+  assert.equal(far.ok, false);
+  assert.ok(!far.ok && far.retry && /약 \d+m 떨어져/.test(far.message));
+  assert.ok(!far.ok && far.distance! > 590 && far.distance! < 610);
+});
+
+test("장소: GPS 오차는 50m까지만 봐준다", () => {
+  assert.equal(checkPlace(gym, { ...near(240), accuracy: 60 }).ok, true); // 200 + 50 안
+  assert.equal(checkPlace(gym, { ...near(260), accuracy: 60 }).ok, false);
+});
+
+test("장소: 오차가 크면 실패가 아니라 다시 시도, 가짜 위치는 거절", () => {
+  const blurry = checkPlace(gym, { ...near(0), accuracy: 150 });
+  assert.ok(!blurry.ok && blurry.retry);
+  const fake = checkPlace(gym, { ...near(0), accuracy: 5, mocked: true });
+  assert.ok(!fake.ok && !fake.retry);
+  assert.equal(checkPlace(gym, { lat: Number.NaN, lng: 0, accuracy: 5 }).ok, false);
+});
+
+test("장소 판정: 첫~마지막 체크인 간격이 목표 이상이어야 성공", () => {
+  const place: PactRules = { ...steps, kind: "place_visit", target: 30 };
+  const ci = (at: string) => ({ kind: "place_visit" as const, value: 20, capturedAt: at, source: "app" as const });
+  const inAt = "2026-12-01T10:00:00Z", out40 = "2026-12-01T10:40:00Z", out20 = "2026-12-01T10:20:00Z";
+  assert.equal(judgeDay({ ...base, rules: place, evidence: [ci(inAt), ci(out40)] }).result, "success");
+  assert.equal(judgeDay({ ...base, rules: place, evidence: [ci(inAt), ci(out40)] }).measured, 40);
+  assert.equal(judgeDay({ ...base, rules: place, evidence: [ci(inAt), ci(out20)] }).result, "fail");
+  assert.equal(judgeDay({ ...base, rules: place, evidence: [ci(inAt)] }).result, "fail");
+  assert.equal(dwellMinutes([inAt, out40, out20]), 40);
+});
+
+test("장소 판정: 0분이면 한 번 도착으로 성공, 체크인이 없으면 실패", () => {
+  const arrive: PactRules = { ...steps, kind: "place_visit", target: 0 };
+  const one = { kind: "place_visit" as const, value: 5, capturedAt: "2026-12-01T10:00:00Z", source: "app" as const };
+  assert.equal(judgeDay({ ...base, rules: arrive, evidence: [one] }).result, "success");
+  assert.equal(judgeDay({ ...base, rules: arrive, evidence: [] }).result, "fail");
+  assert.deepEqual(validateRules("place", { ...arrive }), []);
+  assert.ok(validateRules("place", { ...arrive, target: 300 }).length > 0);
+});
