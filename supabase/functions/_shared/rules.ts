@@ -1,11 +1,12 @@
 // 판정 규칙 (순수 함수). Deno 엣지 함수와 Node 테스트 양쪽에서 쓴다.
 // 이 파일에는 Deno·Node 전용 API를 쓰지 않는다.
+import { dwellMinutes } from "./geo.ts";
 
-export type HurdleKind = "steps" | "exercise_minutes" | "photo" | "github_commit" | "wake_checkin" | "study_minutes";
+export type HurdleKind = "steps" | "exercise_minutes" | "photo" | "github_commit" | "wake_checkin" | "study_minutes" | "place_visit";
 
 export interface PactRules {
   kind: HurdleKind;
-  /** 하루 기준치. steps=걸음 수, *_minutes=분, photo/github_commit=횟수, wake_checkin=기상 마감 시각(분, 0시 기준) */
+  /** 하루 기준치. steps=걸음 수, *_minutes=분, photo/github_commit=횟수, wake_checkin=기상 마감 시각(분, 0시 기준), place_visit=머물 시간(분, 0이면 도착만) */
   target: number;
   /** 실패 1회당 페널티 금액(원) */
   penaltyKrw: number;
@@ -17,7 +18,7 @@ export interface PactRules {
 
 export interface Evidence {
   kind: HurdleKind;
-  /** 측정값. steps=걸음 수, *_minutes=분, photo/github_commit=1, wake_checkin=0시 기준 분 */
+  /** 측정값. steps=걸음 수, *_minutes=분, photo/github_commit=1, wake_checkin=0시 기준 분, place_visit=등록 장소와의 거리(m) */
   value: number;
   /** 증거가 만들어진 시각(UTC ISO) */
   capturedAt: string;
@@ -94,6 +95,12 @@ export function judgeDay(params: {
       // 가장 이른 기상 인증 시각이 target(분) 이전이면 성공
       measured = valid.length ? Math.min(...valid.map((e) => e.value)) : Number.POSITIVE_INFINITY;
       passed = measured <= rules.target;
+      break;
+    }
+    case "place_visit": {
+      // 반경 안 체크인이 하루 1번 이상 있어야 하고, 첫~마지막 체크인 간격이 target(분) 이상이면 성공
+      measured = dwellMinutes(valid.map((e) => e.capturedAt));
+      passed = valid.length > 0 && measured >= rules.target;
       break;
     }
     case "steps": {
