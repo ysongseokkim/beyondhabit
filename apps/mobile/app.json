@@ -21,6 +21,12 @@
         {
           "cameraPermission": "인증 사진을 찍기 위해 카메라를 사용해요."
         }
+      ],
+      [
+        "expo-location",
+        {
+          "locationWhenInUsePermission": "약속한 장소에 도착했는지 체크인할 때만 위치를 확인해요."
+        }
       ]
     ]
   }

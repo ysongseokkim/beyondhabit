@@ -5,12 +5,14 @@ import * as ImagePicker from "expo-image-picker";
 import { useFocusEffect, useLocalSearchParams } from "expo-router";
 import { useCallback, useState } from "react";
 import { ScrollView, Text, TextInput, View } from "react-native";
-import { describeRules, minutesToClock, nowKstMinutes } from "../../lib/format";
+import { dwellMinutes } from "@shared/geo.ts";
+import { describeRules, minutesToClock } from "../../lib/format";
+import { readCurrentFix } from "../../lib/location";
 import { useSession } from "../../lib/session";
 import { supabase } from "../../lib/supabase";
 import { Button, Card, colors, RESULT_LABEL, styles } from "../../lib/ui";
 
-type Pact = { id: string; title: string; template_id: string; rules: PactRules; rules_hash: string; status: string; starts_on: string; ends_on: string };
+type Pact = { id: string; title: string; template_id: string; rules: PactRules; rules_hash: string; status: string; starts_on: string; ends_on: string; place_name: string | null; place_radius_m: number | null; place_require_photo: boolean };
 type Judgment = { id: number; day: string; result: string; final_result: string; reason: string; measured: number | null; penalty_krw: number; row_hash: string; correction_reason: string | null };
 type Proof = { id: number; value: number; captured_at: string; source: string };
 
@@ -41,7 +43,7 @@ export default function PactDetail() {
   const load = useCallback(async () => {
     const startUtc = new Date(Date.parse(`${today}T00:00:00Z`) - 9 * 3600 * 1000).toISOString();
     const [p, j, pr, r] = await Promise.all([
-      supabase.from("pacts").select("id, title, template_id, rules, rules_hash, status, starts_on, ends_on").eq("id", id).single(),
+      supabase.from("pacts").select("id, title, template_id, rules, rules_hash, status, starts_on, ends_on, place_name, place_radius_m, place_require_photo").eq("id", id).single(),
       supabase.from("final_judgments").select("id, day, result, final_result, reason, measured, penalty_krw, row_hash, correction_reason").eq("pact_id", id).order("day", { ascending: false }),
       supabase.from("proofs").select("id, value, captured_at, source").eq("pact_id", id).gte("captured_at", startUtc).order("id"),
       supabase.from("rest_requests").select("day").eq("pact_id", id).eq("day", today).maybeSingle(),
@@ -59,6 +61,29 @@ export default function PactDetail() {
   const kind = pact.rules.kind;
   const inPeriod = today >= pact.starts_on && today <= pact.ends_on && pact.status === "active";
   const needsValue = kind === "steps" || kind === "exercise_minutes" || kind === "study_minutes";
+  const isPlace = kind === "place_visit";
+  const placePhoto = isPlace && pact.place_require_photo;
+  const dwell = dwellMinutes(todayProofs.map((p) => p.captured_at));
+
+  // 장소 체크인: 위치를 한 번 읽어 서버에 보낸다(사진이 필요한 약속이면 사진 경로도 함께)
+  async function submitCheckin(challengeId: string, path?: string): Promise<boolean> {
+    const r = await readCurrentFix();
+    if (!r.ok) {
+      setMessage(r.message);
+      return false;
+    }
+    const { data, error } = await supabase.functions.invoke("submit-proof", { body: { challengeId, location: r.fix, ...(path ? { path } : {}) } });
+    if (error || !data?.ok) {
+      const msg = data?.message ?? (await readFunctionError(error)) ?? "체크인하지 못했어요";
+      if (/시간이 지났|이미 사용한/.test(msg)) setChallenge(null);
+      setMessage(msg);
+      return false;
+    }
+    setChallenge(null);
+    setMessage(`체크인했어요(장소에서 약 ${data.distance}m). 판정은 내일 새벽에 자동으로 이루어져요.`);
+    load();
+    return true;
+  }
 
   // 1단계: 인증 코드 받기(10분 동안 한 번만 쓸 수 있음)
   async function startProof() {
@@ -71,6 +96,12 @@ export default function PactDetail() {
     const { data, error } = await supabase.rpc("issue_proof_challenge", { p_pact: pact.id });
     const row = Array.isArray(data) ? data[0] : null;
     if (error || !row) return setMessage(error?.message ?? "인증 코드를 받지 못했어요");
+    if (isPlace && !placePhoto) {
+      setBusy(true);
+      await submitCheckin(row.challenge_id);
+      setBusy(false);
+      return;
+    }
     setChallenge({ id: row.challenge_id, code: row.code, expiresAt: row.expires_at });
   }
 
@@ -101,6 +132,10 @@ export default function PactDetail() {
       const up = await supabase.storage.from("proofs").upload(path, bytes, { contentType: "image/jpeg", upsert: false });
       if (up.error) return setMessage(`사진 업로드 실패: ${up.error.message}`);
 
+      if (isPlace) {
+        await submitCheckin(challenge.id, path);
+        return;
+      }
       const value = needsValue ? Number(valueText.replace(/,/g, "")) : undefined;
       const { data, error } = await supabase.functions.invoke("submit-proof", { body: { challengeId: challenge.id, path, value } });
       if (error || !data?.ok) {
@@ -154,17 +189,19 @@ export default function PactDetail() {
         <Card>
           <Text style={styles.h2}>오늘의 허들</Text>
           <Text style={styles.muted}>
-            {kind === "wake_checkin" ? `${minutesToClock(pact.rules.target)} 전에 얼굴이나 창밖 사진을 찍어 인증하세요.` : `${template?.verification ?? ""}. 건강 앱·GitHub 자동 연동 전까지는 앱 안에서 찍은 사진으로 인증해요.`}
+            {isPlace
+              ? `${pact.place_name}(반경 ${pact.place_radius_m}m)에서 ${pact.rules.target > 0 ? `도착할 때와 떠날 때 체크인하세요. 오늘 머문 시간 ${dwell}분 / 목표 ${pact.rules.target}분` : "한 번 체크인하면 돼요."}${placePhoto ? " 체크인할 때 사진도 함께 찍어요." : ""}`
+              : kind === "wake_checkin" ? `${minutesToClock(pact.rules.target)} 전에 얼굴이나 창밖 사진을 찍어 인증하세요.` : `${template?.verification ?? ""}. 건강 앱·GitHub 자동 연동 전까지는 앱 안에서 찍은 사진으로 인증해요.`}
           </Text>
           {todayProofs.map((p) => (
             <Text key={p.id} style={styles.body}>
-              · {new Date(p.captured_at).toLocaleTimeString("ko-KR", { timeZone: "Asia/Seoul", hour: "2-digit", minute: "2-digit" })}{kind === "wake_checkin" ? " 기상 인증" : ` ${p.value.toLocaleString()}${template?.unit ?? ""}`}
+              · {new Date(p.captured_at).toLocaleTimeString("ko-KR", { timeZone: "Asia/Seoul", hour: "2-digit", minute: "2-digit" })}{kind === "wake_checkin" ? " 기상 인증" : isPlace ? ` 체크인 (장소에서 ${p.value}m)` : ` ${p.value.toLocaleString()}${template?.unit ?? ""}`}
             </Text>
           ))}
           {needsValue && (
             <TextInput style={styles.input} placeholder={`오늘 ${template?.unit ?? ""}`} keyboardType="number-pad" value={valueText} onChangeText={setValueText} />
           )}
-          {!challenge && <Button title="사진으로 인증하기" onPress={startProof} disabled={busy} />}
+          {!challenge && <Button title={isPlace ? (busy ? "위치 확인 중…" : "체크인하기") : "사진으로 인증하기"} onPress={startProof} disabled={busy} />}
           {challenge && (
             <View style={{ gap: 8 }}>
               <Text style={styles.muted}>아래 숫자를 종이에 적어 인증 사진에 함께 담아 주세요</Text>

@@ -3,8 +3,9 @@ import { TEMPLATES, validateRules } from "@shared/templates.ts";
 import { renderWitnessEmail, validateWitnessBody } from "@shared/witness.ts";
 import { router } from "expo-router";
 import { useEffect, useMemo, useState } from "react";
-import { Pressable, ScrollView, Text, TextInput, View } from "react-native";
+import { Linking, Pressable, ScrollView, Text, TextInput, View } from "react-native";
 import { minutesToClock } from "../../lib/format";
+import { findAddress, mapLink, readCurrentFix } from "../../lib/location";
 import { useSession } from "../../lib/session";
 import { isSubscribed } from "../../lib/subscription";
 import { supabase } from "../../lib/supabase";
@@ -49,6 +50,13 @@ export default function NewPact() {
   const [ownerName, setOwnerName] = useState("");
   const [witnessBody, setWitnessBody] = useState("");
   const [confirmed, setConfirmed] = useState(false);
+  const [placeName, setPlaceName] = useState("");
+  const [placeAddress, setPlaceAddress] = useState("");
+  const [placePoint, setPlacePoint] = useState<{ lat: number; lng: number } | null>(null);
+  const [placeMsg, setPlaceMsg] = useState<string | null>(null);
+  const [radius, setRadius] = useState(200);
+  const [requirePhoto, setRequirePhoto] = useState(false);
+  const [locationConsent, setLocationConsent] = useState(false);
   const [errors, setErrors] = useState<string[]>([]);
   const [busy, setBusy] = useState(false);
 
@@ -60,6 +68,26 @@ export default function NewPact() {
 
   // 내용이 바뀌면 다시 확인받는다
   useEffect(() => setConfirmed(false), [witnessId, ownerName, witnessBody, title]);
+
+  const isPlace = template.kind === "place_visit";
+
+  async function placeFromHere() {
+    setPlaceMsg("현재 위치를 읽는 중…");
+    const r = await readCurrentFix();
+    if (!r.ok) return setPlaceMsg(r.message);
+    if (r.fix.accuracy > 100) return setPlaceMsg(`위치 오차가 커요(±${Math.round(r.fix.accuracy)}m). 밖이나 창가에서 다시 시도해 주세요`);
+    setPlacePoint({ lat: r.fix.lat, lng: r.fix.lng });
+    setPlaceMsg(`현재 위치로 정했어요(오차 ±${Math.round(r.fix.accuracy)}m)`);
+  }
+
+  async function placeFromAddress() {
+    if (!placeAddress.trim()) return setPlaceMsg("주소를 입력해 주세요");
+    setPlaceMsg("주소를 찾는 중…");
+    const found = await findAddress(placeAddress.trim());
+    if (!found) return setPlaceMsg("주소를 찾지 못했어요. 도로명 주소로 다시 입력해 주세요");
+    setPlacePoint(found);
+    setPlaceMsg("주소로 위치를 찾았어요. 지도에서 맞는지 확인해 주세요");
+  }
 
   const useWitness = witnessId !== "none";
   const witness = witnesses.find((w) => w.id === witnessId);
@@ -93,6 +121,11 @@ export default function NewPact() {
     if (!Number.isFinite(target)) errs.unshift(template.kind === "wake_checkin" ? "기상 시각은 6:30처럼 입력해 주세요" : "기준치를 숫자로 입력해 주세요");
     if (!title.trim()) errs.push("약속 이름을 입력해 주세요");
     if (penalty > 0 && !charityId) errs.push("안티 기부처를 골라 주세요");
+    if (isPlace) {
+      if (!placeName.trim()) errs.push("장소 이름을 적어 주세요");
+      if (!placePoint) errs.push("장소 위치를 정해 주세요");
+      if (!locationConsent) errs.push("개인위치정보 이용에 동의해 주세요");
+    }
     if (penalty === 0 && !useWitness) errs.push("돈 페널티를 고르거나 증인 메일을 설정해 주세요");
     if (useWitness) {
       if (!ownerName.trim()) errs.push("증인에게 보일 내 이름을 적어 주세요");
@@ -115,6 +148,9 @@ export default function NewPact() {
         charity_id: penalty > 0 ? charityId : null,
         starts_on: startsOn,
         ends_on: addDays(startsOn, days - 1),
+        ...(isPlace && placePoint
+          ? { place_name: placeName.trim(), place_lat: placePoint.lat, place_lng: placePoint.lng, place_radius_m: radius, place_require_photo: requirePhoto }
+          : {}),
         ...(useWitness ? { witness_id: witnessId, witness_owner_name: ownerName.trim(), witness_body: witnessBody.trim() } : {}),
       })
       .select("id")
@@ -133,8 +169,35 @@ export default function NewPact() {
       <Text style={styles.h2}>약속 이름</Text>
       <TextInput style={styles.input} value={title} onChangeText={setTitle} maxLength={60} />
 
-      <Text style={styles.h2}>{template.kind === "wake_checkin" ? "몇 시 전에 일어날까요?" : `하루 기준치 (${template.unit})`}</Text>
+      <Text style={styles.h2}>{template.kind === "wake_checkin" ? "몇 시 전에 일어날까요?" : isPlace ? "몇 분 머물까요? (0이면 도착만)" : `하루 기준치 (${template.unit})`}</Text>
       <TextInput style={styles.input} value={targetText} onChangeText={setTargetText} keyboardType={template.kind === "wake_checkin" ? "numbers-and-punctuation" : "number-pad"} />
+
+      {isPlace && (
+        <>
+          <Text style={styles.h2}>어디에 갈까요?</Text>
+          <TextInput style={styles.input} placeholder="장소 이름 (예: 동네 헬스장)" value={placeName} onChangeText={setPlaceName} maxLength={40} />
+          <Button title="지금 있는 곳으로 정하기" kind="ghost" onPress={placeFromHere} />
+          <TextInput style={styles.input} placeholder="또는 주소 입력 (도로명 주소)" value={placeAddress} onChangeText={setPlaceAddress} />
+          <Button title="주소로 찾기" kind="ghost" onPress={placeFromAddress} />
+          {placeMsg && <Text style={styles.muted}>{placeMsg}</Text>}
+          {placePoint && (
+            <Pressable accessibilityRole="link" onPress={() => Linking.openURL(mapLink(placePoint.lat, placePoint.lng))}>
+              <Text style={[styles.body, { textDecorationLine: "underline" }]}>지도에서 위치 확인하기</Text>
+            </Pressable>
+          )}
+          <Text style={styles.h2}>인정 반경</Text>
+          <Chips items={[100, 200, 300]} value={radius} onChange={setRadius} label={(v) => `${v}m`} />
+          <Text style={styles.h2}>체크인 방법</Text>
+          <Chips items={["location", "photo"]} value={requirePhoto ? "photo" : "location"} onChange={(v) => setRequirePhoto(v === "photo")} label={(v) => (v === "photo" ? "위치 + 사진" : "위치만")} />
+          <Text style={styles.muted}>
+            {Number(targetText) > 0 ? "도착할 때와 떠날 때 체크인해요. 두 체크인 사이가 정한 시간 이상이면 성공이에요." : "그날 한 번 체크인하면 성공이에요."} 위치가 부정확하면 실패가 아니라 다시 시도하라고 알려 드려요.
+          </Text>
+          <Pressable accessibilityRole="checkbox" accessibilityState={{ checked: locationConsent }} onPress={() => setLocationConsent(!locationConsent)} style={[styles.row, { paddingVertical: 8 }]}>
+            <View style={{ width: 24, height: 24, borderRadius: 6, borderWidth: 2, borderColor: "#3B2A48", backgroundColor: locationConsent ? "#3B2A48" : "#FFFFFF" }} />
+            <Text style={[styles.body, { flex: 1 }]}>개인위치정보 이용에 동의해요. 체크인 버튼을 누를 때만 위치를 확인하고, 좌표 대신 장소와의 거리만 저장해요.</Text>
+          </Pressable>
+        </>
+      )}
 
       <Text style={styles.h2}>실패 1회당 페널티</Text>
       <Chips items={useWitness ? [0, 3000, 5000, 10000, 20000] : [3000, 5000, 10000, 20000]} value={penalty} onChange={setPenalty} label={(v) => (v === 0 ? "돈 없이 메일만" : `${v.toLocaleString()}원`)} />

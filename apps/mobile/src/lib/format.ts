@@ -9,8 +9,12 @@ export function minutesToClock(min: number): string {
 
 export function describeRules(templateId: string, rules: PactRules): string {
   const t = TEMPLATES.find((x) => x.id === templateId);
-  const target = rules.kind === "wake_checkin" ? `${minutesToClock(rules.target)} 전 기상` : `하루 ${rules.target.toLocaleString()}${t?.unit ?? ""}`;
-  return `${target} · 실패 1회 ${rules.penaltyKrw.toLocaleString()}원 · 주 휴식권 ${rules.restTokensPerWeek}개`;
+  const target =
+    rules.kind === "wake_checkin" ? `${minutesToClock(rules.target)} 전 기상`
+    : rules.kind === "place_visit" ? (rules.target === 0 ? "하루 한 번 도착" : `하루 ${rules.target}분 머물기`)
+    : `하루 ${rules.target.toLocaleString()}${t?.unit ?? ""}`;
+  const penalty = rules.penaltyKrw > 0 ? `실패 1회 ${rules.penaltyKrw.toLocaleString()}원` : "실패 시 증인 메일";
+  return `${target} · ${penalty} · 주 휴식권 ${rules.restTokensPerWeek}개`;
 }
 
 /** 지금 KST 시각을 0시 기준 분으로 */
