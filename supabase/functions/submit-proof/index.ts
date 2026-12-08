@@ -1,4 +1,5 @@
-// 인증 기록: 인증 코드가 유효한지, 예전 사진과 같은지, (장소 약속이면) 등록 장소 반경 안인지
+// 인증 기록: 인증 코드가 유효한지, 예전 사진과 같은지, (장소 약속이면) 등록 장소 반경 안인지,
+// (글쓰기 약속이면) 직접 입력한 글자가 몇 자인지
 // 서버가 확인한 뒤에만 기록한다. 문제가 있으면 바로 알려 줘서 마감 전에 다시 할 수 있게 한다
 // (애매한 인증 때문에 실패 판정이 나지 않도록).
 import { createClient, type SupabaseClient } from "npm:@supabase/supabase-js@2";
@@ -6,6 +7,8 @@ import jpeg from "npm:jpeg-js@0.4.4";
 import { checkPlace, type CheckinFix } from "../_shared/geo.ts";
 import { dHash, DUPLICATE_MAX_DISTANCE } from "../_shared/imagehash.ts";
 import { cors } from "../_shared/mail.ts";
+import { sha256Hex } from "../_shared/signing.ts";
+import { analyzeTyping } from "../_shared/typing.ts";
 
 const VALUE_KINDS = new Set(["steps", "exercise_minutes", "study_minutes"]);
 
@@ -56,7 +59,7 @@ Deno.serve(async (req) => {
   if (!auth.user) return fail(401, "로그인이 필요해요");
   const userId = auth.user.id;
 
-  const { challengeId, path, value, location } = await req.json().catch(() => ({}));
+  const { challengeId, path, value, location, writing } = await req.json().catch(() => ({}));
   if (typeof challengeId !== "string") return fail(400, "요청이 올바르지 않아요");
 
   const db = createClient(url, Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!, { auth: { persistSession: false } });
@@ -99,6 +102,28 @@ Deno.serve(async (req) => {
         ...(photo && photo.ok ? { code: ch.code, width: photo.width, height: photo.height } : {}),
       },
     };
+  } else if (kind === "writing_chars") {
+    // 글쓰기: 입력 기록을 재생해 직접 입력한 글자만 센다. 글 원문은 저장하지 않는다.
+    const w = (writing ?? {}) as { text?: unknown; events?: unknown };
+    const r = analyzeTyping(w.text, w.events);
+    if (!r.ok) return fail(422, r.message);
+    if (r.typed === 0) return fail(422, "직접 입력한 글자가 없어요. 붙여넣은 글은 인정되지 않아요");
+    const textSha = await sha256Hex((w.text as string).replace(/\s+/g, " ").trim());
+    const { count } = await db
+      .from("proofs")
+      .select("id", { count: "exact", head: true })
+      .eq("user_id", userId)
+      .eq("kind", "writing_chars")
+      .eq("meta->>text_sha", textSha);
+    if ((count ?? 0) > 0) return fail(409, "예전에 제출한 글과 같아요. 새 글을 써 주세요");
+    row = {
+      value: r.typed,
+      captured_at: new Date().toISOString(),
+      source: "app",
+      storage_path: null,
+      image_hash: null,
+      meta: { chars: r.chars, typed: r.typed, pasted: r.pasted, per_minute: r.perMinute, text_sha: textSha },
+    };
   } else {
     let proofValue = 1;
     if (kind === "wake_checkin") proofValue = kstMinutes(ch.issued_at); // 코드를 받은 시각 = 일어나 있던 시각
@@ -120,5 +145,6 @@ Deno.serve(async (req) => {
 
   const { error } = await db.from("proofs").insert({ pact_id: pact.id, user_id: userId, kind, challenge_id: ch.id, ...row });
   if (error) return error.code === "23505" ? fail(409, "이미 사용한 인증 코드예요. 새 코드를 받아 주세요") : fail(500, error.message);
-  return Response.json({ ok: true, ...(kind === "place_visit" ? { distance: row.value } : {}) }, { headers: cors });
+  const extra = kind === "place_visit" ? { distance: row.value } : kind === "writing_chars" ? { typed: row.value, pasted: (row.meta as { pasted: number }).pasted } : {};
+  return Response.json({ ok: true, ...extra }, { headers: cors });
 });

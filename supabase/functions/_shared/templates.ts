@@ -20,6 +20,7 @@ export const TEMPLATES: HurdleTemplate[] = [
   { id: "wake", title: "일찍 일어나기", kind: "wake_checkin", unit: "기상 마감(분)", defaultTarget: 6 * 60 + 30, limits: { min: 4 * 60 + 30, max: 11 * 60 }, verification: "앱 안 촬영 + 시간 정보", safetyNote: "새벽 4시 30분보다 이른 기상 목표는 만들 수 없어요" },
   { id: "photo", title: "사진 인증", kind: "photo", unit: "회", defaultTarget: 1, limits: { min: 1, max: 5 }, verification: "앱 안 촬영(시간·위치 포함)" },
   { id: "place", title: "장소 가기", kind: "place_visit", unit: "분 머물기", defaultTarget: 30, limits: { min: 0, max: 240 }, verification: "도착·떠날 때 위치 체크인", safetyNote: "머물 시간은 0~240분이에요(0이면 도착만 확인)" },
+  { id: "writing", title: "글쓰기", kind: "writing_chars", unit: "자", defaultTarget: 300, limits: { min: 100, max: 3000 }, verification: "앱 안에서 직접 입력(붙여넣기 제외)", safetyNote: "하루 100~3,000자 사이로 정해 주세요" },
   { id: "commit", title: "코딩", kind: "github_commit", unit: "커밋", defaultTarget: 1, limits: { min: 1, max: 20 }, verification: "GitHub 자동 연동" },
 ];
 

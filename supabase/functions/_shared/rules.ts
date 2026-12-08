@@ -2,11 +2,11 @@
 // 이 파일에는 Deno·Node 전용 API를 쓰지 않는다.
 import { dwellMinutes } from "./geo.ts";
 
-export type HurdleKind = "steps" | "exercise_minutes" | "photo" | "github_commit" | "wake_checkin" | "study_minutes" | "place_visit";
+export type HurdleKind = "steps" | "exercise_minutes" | "photo" | "github_commit" | "wake_checkin" | "study_minutes" | "place_visit" | "writing_chars";
 
 export interface PactRules {
   kind: HurdleKind;
-  /** 하루 기준치. steps=걸음 수, *_minutes=분, photo/github_commit=횟수, wake_checkin=기상 마감 시각(분, 0시 기준), place_visit=머물 시간(분, 0이면 도착만) */
+  /** 하루 기준치. steps=걸음 수, *_minutes=분, photo/github_commit=횟수, wake_checkin=기상 마감 시각(분, 0시 기준), place_visit=머물 시간(분, 0이면 도착만), writing_chars=직접 입력한 글자 수 */
   target: number;
   /** 실패 1회당 페널티 금액(원) */
   penaltyKrw: number;
@@ -18,7 +18,7 @@ export interface PactRules {
 
 export interface Evidence {
   kind: HurdleKind;
-  /** 측정값. steps=걸음 수, *_minutes=분, photo/github_commit=1, wake_checkin=0시 기준 분, place_visit=등록 장소와의 거리(m) */
+  /** 측정값. steps=걸음 수, *_minutes=분, photo/github_commit=1, wake_checkin=0시 기준 분, place_visit=등록 장소와의 거리(m), writing_chars=직접 입력해 인정된 글자 수 */
   value: number;
   /** 증거가 만들어진 시각(UTC ISO) */
   capturedAt: string;
