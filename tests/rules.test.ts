@@ -207,3 +207,62 @@ test("장소 판정: 0분이면 한 번 도착으로 성공, 체크인이 없으
   assert.deepEqual(validateRules("place", { ...arrive }), []);
   assert.ok(validateRules("place", { ...arrive, target: 300 }).length > 0);
 });
+
+// ─── 글쓰기: 직접 입력과 붙여넣기 구분 ───
+import { analyzeTyping, diffEdit, type TypingEvent } from "../supabase/functions/_shared/typing.ts";
+
+/** 입력창에 순서대로 들어온 값들을 편집 기록으로 바꾼다(앱의 onChangeText와 같은 방식) */
+function record(states: string[], msPerStep = 400): { text: string; events: TypingEvent[] } {
+  const events: TypingEvent[] = [];
+  let prev = "";
+  states.forEach((s, i) => {
+    const e = diffEdit(prev, s, i * msPerStep);
+    if (e) events.push(e);
+    prev = s;
+  });
+  return { text: prev, events };
+}
+const typeOut = (text: string, from = "") => Array.from(text).map((_, i) => from + Array.from(text).slice(0, i + 1).join(""));
+
+test("글쓰기: 한 글자씩 친 글은 모두 인정", () => {
+  const { text, events } = record(typeOut("오늘은 영어 일기를 썼다."));
+  const r = analyzeTyping(text, events);
+  assert.ok(r.ok && r.typed === Array.from(text).length && r.pasted === 0);
+});
+
+test("글쓰기: 한글 조합 입력(ㅎ→하→한)도 직접 입력으로 센다", () => {
+  const { text, events } = record(["ㅎ", "하", "한", "한ㄱ", "한그", "한글"]);
+  const r = analyzeTyping(text, events);
+  assert.ok(r.ok && r.typed === 2 && r.pasted === 0);
+});
+
+test("글쓰기: 붙여넣은 덩어리는 빼고 직접 친 글자만 인정", () => {
+  const pasted = "이 문장은 다른 곳에서 복사해 온 긴 문장입니다.";
+  const typed = typeOut(" 직접 씀", pasted);
+  const { text, events } = record([pasted, ...typed]);
+  const r = analyzeTyping(text, events);
+  assert.ok(r.ok && r.pasted === Array.from(pasted).length && r.typed === Array.from(" 직접 씀").length);
+});
+
+test("글쓰기: 붙여넣었다가 지우면 불이익이 남지 않는다", () => {
+  const pasted = "복사해 온 아주 긴 문장이 여기 있어요";
+  const { text, events } = record([pasted, "", ...typeOut("내가 쓴 글")]);
+  const r = analyzeTyping(text, events);
+  assert.ok(r.ok && r.pasted === 0 && r.typed === Array.from("내가 쓴 글").length);
+});
+
+test("글쓰기: 기록과 글이 다르거나 기록이 엉터리면 거절", () => {
+  const { events } = record(typeOut("진짜 쓴 글"));
+  assert.equal(analyzeTyping("다른 글을 보냄", events).ok, false);
+  assert.equal(analyzeTyping("글", [{ t: 0, at: 5, del: 0, ins: "글" }]).ok, false);
+  assert.equal(analyzeTyping("글", "기록 아님").ok, false);
+});
+
+test("글쓰기: 사람이 칠 수 없는 속도면 거절(1초에 수백 자)", () => {
+  const long = "가".repeat(300);
+  const { text, events } = record(typeOut(long), 1);
+  const r = analyzeTyping(text, events);
+  assert.equal(r.ok, false);
+  const slow = record(typeOut(long), 300); // 분당 200자
+  assert.equal(analyzeTyping(slow.text, slow.events).ok, true);
+});

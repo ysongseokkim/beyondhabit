@@ -3,9 +3,10 @@ import { TEMPLATES } from "@shared/templates.ts";
 import { ImageManipulator, SaveFormat } from "expo-image-manipulator";
 import * as ImagePicker from "expo-image-picker";
 import { useFocusEffect, useLocalSearchParams } from "expo-router";
-import { useCallback, useState } from "react";
+import { useCallback, useRef, useState } from "react";
 import { ScrollView, Text, TextInput, View } from "react-native";
 import { dwellMinutes } from "@shared/geo.ts";
+import { diffEdit, type TypingEvent } from "@shared/typing.ts";
 import { describeRules, minutesToClock } from "../../lib/format";
 import { readCurrentFix } from "../../lib/location";
 import { useSession } from "../../lib/session";
@@ -37,6 +38,9 @@ export default function PactDetail() {
   const [appealFor, setAppealFor] = useState<number | null>(null);
   const [appealText, setAppealText] = useState("");
   const [challenge, setChallenge] = useState<{ id: string; code: string; expiresAt: string } | null>(null);
+  const [writing, setWriting] = useState("");
+  const typingEvents = useRef<TypingEvent[]>([]);
+  const typingStart = useRef<number | null>(null);
 
   const today = kstDate(new Date());
 
@@ -64,6 +68,40 @@ export default function PactDetail() {
   const isPlace = kind === "place_visit";
   const placePhoto = isPlace && pact.place_require_photo;
   const dwell = dwellMinutes(todayProofs.map((p) => p.captured_at));
+  const isWriting = kind === "writing_chars";
+  const todayTotal = todayProofs.reduce((s, p) => s + p.value, 0);
+
+  // 글쓰기: 입력창이 바뀔 때마다 무엇이 바뀌었는지 기록한다(붙여넣기 구분용)
+  function onChangeWriting(next: string) {
+    const now = Date.now();
+    if (typingStart.current === null) typingStart.current = now;
+    const e = diffEdit(writing, next, now - typingStart.current);
+    if (e) typingEvents.current.push(e);
+    setWriting(next);
+  }
+
+  async function submitWriting() {
+    if (!pact) return;
+    setMessage(null);
+    if (!writing.trim()) return setMessage("글을 먼저 써 주세요");
+    setBusy(true);
+    try {
+      const { data: ch, error: chErr } = await supabase.rpc("issue_proof_challenge", { p_pact: pact.id });
+      const row = Array.isArray(ch) ? ch[0] : null;
+      if (chErr || !row) return setMessage(chErr?.message ?? "제출하지 못했어요");
+      const { data, error } = await supabase.functions.invoke("submit-proof", {
+        body: { challengeId: row.challenge_id, writing: { text: writing, events: typingEvents.current } },
+      });
+      if (error || !data?.ok) return setMessage(data?.message ?? (await readFunctionError(error)) ?? "제출하지 못했어요");
+      setWriting("");
+      typingEvents.current = [];
+      typingStart.current = null;
+      setMessage(`${data.typed.toLocaleString()}자를 인정했어요${data.pasted ? `(붙여넣은 ${data.pasted.toLocaleString()}자 제외)` : ""}.`);
+      load();
+    } finally {
+      setBusy(false);
+    }
+  }
 
   // 장소 체크인: 위치를 한 번 읽어 서버에 보낸다(사진이 필요한 약속이면 사진 경로도 함께)
   async function submitCheckin(challengeId: string, path?: string): Promise<boolean> {
@@ -191,6 +229,8 @@ export default function PactDetail() {
           <Text style={styles.muted}>
             {isPlace
               ? `${pact.place_name}(반경 ${pact.place_radius_m}m)에서 ${pact.rules.target > 0 ? `도착할 때와 떠날 때 체크인하세요. 오늘 머문 시간 ${dwell}분 / 목표 ${pact.rules.target}분` : "한 번 체크인하면 돼요."}${placePhoto ? " 체크인할 때 사진도 함께 찍어요." : ""}`
+              : isWriting
+              ? `앱 안에서 직접 쓴 글자만 인정돼요(공백 포함). 붙여넣기와 음성 입력은 빠져요. 글 내용은 저장하지 않아요. 오늘 인정 ${todayTotal.toLocaleString()}자 / 목표 ${pact.rules.target.toLocaleString()}자`
               : kind === "wake_checkin" ? `${minutesToClock(pact.rules.target)} 전에 얼굴이나 창밖 사진을 찍어 인증하세요.` : `${template?.verification ?? ""}. 건강 앱·GitHub 자동 연동 전까지는 앱 안에서 찍은 사진으로 인증해요.`}
           </Text>
           {todayProofs.map((p) => (
@@ -201,7 +241,21 @@ export default function PactDetail() {
           {needsValue && (
             <TextInput style={styles.input} placeholder={`오늘 ${template?.unit ?? ""}`} keyboardType="number-pad" value={valueText} onChangeText={setValueText} />
           )}
-          {!challenge && <Button title={isPlace ? (busy ? "위치 확인 중…" : "체크인하기") : "사진으로 인증하기"} onPress={startProof} disabled={busy} />}
+          {isWriting && (
+            <View style={{ gap: 8 }}>
+              <TextInput
+                style={[styles.input, { minHeight: 160, textAlignVertical: "top" }]}
+                multiline
+                contextMenuHidden
+                placeholder="여기에 직접 써 주세요. 붙여넣은 글은 인정되지 않아요."
+                value={writing}
+                onChangeText={onChangeWriting}
+              />
+              <Text style={styles.muted}>지금 {Array.from(writing).length.toLocaleString()}자</Text>
+              <Button title={busy ? "확인하는 중…" : "제출하기"} onPress={submitWriting} disabled={busy} />
+            </View>
+          )}
+          {!isWriting && !challenge && <Button title={isPlace ? (busy ? "위치 확인 중…" : "체크인하기") : "사진으로 인증하기"} onPress={startProof} disabled={busy} />}
           {challenge && (
             <View style={{ gap: 8 }}>
               <Text style={styles.muted}>아래 숫자를 종이에 적어 인증 사진에 함께 담아 주세요</Text>
